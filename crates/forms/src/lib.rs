@@ -43,9 +43,9 @@ mod values;
 pub use appearances::{FieldAppearanceCache, declares_pdfa, need_appearances, undrawn_fields, with_field_appearances, with_field_appearances_cached};
 pub(crate) use read::page_refs;
 pub use read::selected_options;
-pub use read::{Fields, acroform, adopted_page_fields, fields, fields_with_adopted};
+pub use read::{Fields, acroform, adopted_page_fields, fields, fields_with_adopted, form_reads_on_this_thread};
 #[cfg(test)]
-use read::{MAX_SCRIPT_BYTES, PageWalk, enumerate, form_reads};
+use read::{MAX_SCRIPT_BYTES, PageWalk, enumerate, form_reads_on_this_thread as form_reads};
 use read::{first_by_export, qualified_name, script, script_budget};
 pub use tab_order::{TabOrder, move_in_tab_order, set_tab_order, tab_orders};
 #[cfg(test)]
@@ -74,6 +74,12 @@ pub enum FormError {
     /// checked before any of the field's scripts run.
     #[error("{0}")]
     Format(String),
+    /// The field's validate action (ISO 32000-2 Table 199 `/V`: it "may check the new value
+    /// for validity") refused the value: a range it is outside, or a script that set `event.rc`
+    /// to false. The message is the script's alert, or the range's. Nothing was changed, and
+    /// the field keeps the value it had.
+    #[error("{0}")]
+    Rejected(String),
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
 }
