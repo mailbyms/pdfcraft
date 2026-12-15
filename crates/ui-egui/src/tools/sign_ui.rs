@@ -273,6 +273,14 @@ impl PdfCraftApp {
     /// Start signing: the rectangle (or field) is known; show Sign with a Digital ID, after a
     /// dynamic form's preSign scripts for the field.
     pub fn start_signing(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, field: Option<String>, certify: Option<u8>) {
+        // A repaired file that must be saved before it is signed says so now, before the signer
+        // picks an ID, types a password and chooses where to save (#6759).
+        if let Some((_, doc)) = self.active_ids()
+            && let Err(e) = self.session.check_signable(doc)
+        {
+            self.notify_error(e);
+            return;
+        }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
         draft.graphic = match &self.sign_graphic {
@@ -675,6 +683,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -727,6 +736,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -980,6 +990,7 @@ mod tests {
         SignatureInfo {
             field: "Signature".into(),
             signed: true,
+            read_only: false,
             page: None,
             rect: None,
             visible: false,
@@ -1007,6 +1018,22 @@ mod tests {
         }
     }
 
+    /// A `/M` that is not a real date is shown as unknown, not as its out-of-range digits.
+    #[test]
+    fn an_out_of_range_signing_date_is_shown_as_unknown() {
+        let line = |date: &str| {
+            let info = SignatureInfo { date: Some(date.into()), ..signature(None, SignatureStatus::Unknown) };
+            panel::children(&info).into_iter().find_map(|c| match c {
+                panel::Child::Pair("Signing time", v) => Some(v),
+                _ => None,
+            })
+        };
+        assert_eq!(line("D:20261002120000Z").as_deref(), Some("2026.10.02 12:00:00 Z"));
+        for bad in ["D:20241399250000Z", "D:20261002120060Z", "D:20240431120000Z", "not a date"] {
+            assert_eq!(line(bad).as_deref(), Some("Unknown"), "{bad}");
+        }
+    }
+
     /// A valid certification doesn't hide a later signature that is invalid or can't be checked:
     /// the message bar names the problem, and says "Certified by" only when all are valid.
     #[test]
@@ -1021,6 +1048,23 @@ mod tests {
         assert_eq!(bar(&[signature(Some(2), Unknown), signature(None, Valid)]), Some(("triangle-alert", "At least one signature has problems.")));
         assert_eq!(bar(&[signature(None, Valid)]), Some(("circle-check", "Signed and all signatures are valid.")));
         assert_eq!(bar(&[SignatureInfo { signed: false, ..signature(None, Invalid) }]), None);
+    }
+
+    /// Two different "has problems" states share the same message, but must have different
+    /// dismissal keys; a second broken signature brings a dismissed bar back (#8637).
+    #[test]
+    fn the_message_bar_key_changes_with_the_signature_state() {
+        use SignatureStatus::{Unknown, Valid};
+        let key = |sigs: &[SignatureInfo]| banner(sigs).map(|b| b.4);
+        let one_problem = vec![signature(None, Unknown)];
+        let two_problems = vec![signature(None, Unknown), signature(None, Unknown)];
+        // Same message, different underlying state (a second problem signature).
+        assert_eq!(banner(&one_problem).map(|b| b.2), banner(&two_problems).map(|b| b.2));
+        assert_ne!(key(&one_problem), key(&two_problems));
+        // A verdict change gives a different key too.
+        assert_ne!(key(&[signature(None, Unknown)]), key(&[signature(None, Valid)]));
+        // The same state gives the same key, so a dismissal survives a reload.
+        assert_eq!(key(&one_problem), key(&one_problem));
     }
 
     #[test]
